@@ -15,6 +15,7 @@ if [[ -f "$ENV_FILE" ]]; then
 fi
 
 SOURCE_REPO_DIR="${SHOPPORTAL_SOURCE_DIR:-$PARENT_DIR/shopportal-ZSS}"
+SOURCE_ENV_FILE="${SHOPPORTAL_SOURCE_ENV_FILE:-$SOURCE_REPO_DIR/.env}"
 TARGET_DIR="$PROJECT_ROOT/container_src"
 
 usage() {
@@ -26,11 +27,14 @@ Deploys Cloudflare Worker + Container using branch content from local repo:
 
 Optional env var:
   SHOPPORTAL_SOURCE_DIR   Override the local source repository path.
+  SHOPPORTAL_SOURCE_ENV_FILE  Override the source .env file path.
   XDG_CONFIG_HOME         Override config directory for Wrangler cache/logs.
   CLOUDFLARE_API_TOKEN    API token for non-interactive deploy.
+  WORKER_ROUTE            Optional route pattern to attach (example.com/*).
 
 The script auto-loads variables from:
   $ENV_FILE
+  $SOURCE_ENV_FILE (if present)
 EOF
 }
 
@@ -64,6 +68,14 @@ if [[ ! -d "$SOURCE_REPO_DIR/.git" ]]; then
   exit 1
 fi
 
+if [[ -f "$SOURCE_ENV_FILE" ]]; then
+  set -a
+  # shellcheck disable=SC1090
+  source "$SOURCE_ENV_FILE"
+  set +a
+  echo "Loaded source env file: $SOURCE_ENV_FILE"
+fi
+
 echo "Using local source repo: $SOURCE_REPO_DIR"
 echo "Using branch: $BRANCH"
 
@@ -84,6 +96,22 @@ echo "Syncing branch '$SOURCE_REF' to $TARGET_DIR..."
 mkdir -p "$TARGET_DIR"
 find "$TARGET_DIR" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
 git -C "$SOURCE_REPO_DIR" archive "$SOURCE_REF" | tar -x -C "$TARGET_DIR"
+
+if [[ -f "$SOURCE_ENV_FILE" ]]; then
+  cp "$SOURCE_ENV_FILE" "$TARGET_DIR/.env"
+  echo "Copied source env file to: $TARGET_DIR/.env"
+fi
+
+if [[ ! -f "$TARGET_DIR/.env" ]]; then
+  echo "Error: missing $TARGET_DIR/.env. Deployment would fail with APP_KEY errors." >&2
+  echo "Set SHOPPORTAL_SOURCE_ENV_FILE or create $SOURCE_ENV_FILE." >&2
+  exit 1
+fi
+
+if ! grep -Eq '^APP_KEY=.+$' "$TARGET_DIR/.env"; then
+  echo "Error: APP_KEY is missing or empty in $TARGET_DIR/.env." >&2
+  exit 1
+fi
 
 if [[ ! -d "$PROJECT_ROOT/node_modules" ]]; then
   echo "Installing Worker dependencies..."
@@ -113,5 +141,10 @@ fi
 
 echo "Deploying to Cloudflare..."
 npm run deploy
+
+if [[ -n "${WORKER_ROUTE:-}" ]]; then
+  echo "Updating Worker triggers with route: $WORKER_ROUTE"
+  npx wrangler triggers deploy --route "$WORKER_ROUTE"
+fi
 
 echo "Deployment complete."

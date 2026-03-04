@@ -14,6 +14,11 @@ if defined SHOPPORTAL_SOURCE_DIR (
 ) else (
   set "SOURCE_REPO_DIR=%PARENT_DIR%\shopportal-ZSS"
 )
+if defined SHOPPORTAL_SOURCE_ENV_FILE (
+  set "SOURCE_ENV_FILE=%SHOPPORTAL_SOURCE_ENV_FILE%"
+) else (
+  set "SOURCE_ENV_FILE=%SOURCE_REPO_DIR%\.env"
+)
 set "TARGET_DIR=%PROJECT_ROOT%\container_src"
 
 if "%~1"=="" goto :usage
@@ -37,6 +42,10 @@ if not exist "%SOURCE_REPO_DIR%\.git" (
   echo Error: source repo not found at: %SOURCE_REPO_DIR%
   echo Set SHOPPORTAL_SOURCE_DIR if your local path is different.
   exit /b 1
+)
+if exist "%SOURCE_ENV_FILE%" (
+  call :load_env "%SOURCE_ENV_FILE%"
+  echo Loaded source env file: %SOURCE_ENV_FILE%
 )
 
 echo Using local source repo: %SOURCE_REPO_DIR%
@@ -68,6 +77,27 @@ git -C "%SOURCE_REPO_DIR%" archive -o "%ARCHIVE_FILE%" "%SOURCE_REF%" || exit /b
 tar -xf "%ARCHIVE_FILE%" -C "%TARGET_DIR%" || exit /b 1
 del /q "%ARCHIVE_FILE%" >nul 2>&1
 
+if exist "%SOURCE_ENV_FILE%" (
+  copy /y "%SOURCE_ENV_FILE%" "%TARGET_DIR%\.env" >nul
+  if errorlevel 1 (
+    echo Error: failed to copy source env file to %TARGET_DIR%\.env
+    exit /b 1
+  )
+  echo Copied source env file to: %TARGET_DIR%\.env
+)
+
+if not exist "%TARGET_DIR%\.env" (
+  echo Error: missing %TARGET_DIR%\.env. Deployment would fail with APP_KEY errors.
+  echo Set SHOPPORTAL_SOURCE_ENV_FILE or create %SOURCE_ENV_FILE%.
+  exit /b 1
+)
+
+findstr /r /c:"^APP_KEY=.\+" "%TARGET_DIR%\.env" >nul
+if errorlevel 1 (
+  echo Error: APP_KEY is missing or empty in %TARGET_DIR%\.env.
+  exit /b 1
+)
+
 if not exist "%PROJECT_ROOT%\node_modules" (
   echo Installing Worker dependencies...
   pushd "%PROJECT_ROOT%" || exit /b 1
@@ -96,9 +126,22 @@ if defined CLOUDFLARE_API_TOKEN (
 echo Deploying to Cloudflare...
 npm run deploy
 set "DEPLOY_EXIT=%ERRORLEVEL%"
-popd
+if not "%DEPLOY_EXIT%"=="0" (
+  popd
+  exit /b %DEPLOY_EXIT%
+)
 
-if not "%DEPLOY_EXIT%"=="0" exit /b %DEPLOY_EXIT%
+if defined WORKER_ROUTE (
+  echo Updating Worker triggers with route: %WORKER_ROUTE%
+  npx wrangler triggers deploy --route "%WORKER_ROUTE%"
+  set "TRIGGER_EXIT=%ERRORLEVEL%"
+  if not "%TRIGGER_EXIT%"=="0" (
+    popd
+    exit /b %TRIGGER_EXIT%
+  )
+)
+
+popd
 echo Deployment complete.
 exit /b 0
 
@@ -109,8 +152,10 @@ echo Deploys Cloudflare Worker + Container using local repo branch content.
 echo.
 echo Optional env vars ^(can be set in .env^):
 echo   SHOPPORTAL_SOURCE_DIR   Override local source repo path.
+echo   SHOPPORTAL_SOURCE_ENV_FILE  Override source .env path.
 echo   XDG_CONFIG_HOME         Override Wrangler config/log path.
 echo   CLOUDFLARE_API_TOKEN    API token for non-interactive deploys.
+echo   WORKER_ROUTE            Optional route pattern to attach ^(example.com/*^).
 exit /b 1
 
 :require_cmd
