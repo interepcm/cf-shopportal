@@ -22,6 +22,9 @@ export class containerpool extends Container {
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
+    const requestUrl = new URL(request.url);
+    const proxyRequest = rewriteHostForDomainScopedLaravel(request, requestUrl, env);
+
     // Geo-Region (vereinfacht) aus Cloudflare Request Object ermitteln
     const cf = (request as any).cf || {};
     const region = getRegionFromCf(cf);
@@ -38,7 +41,7 @@ export default {
     // Container mit spezifischer ID holen
     const container = getContainer(env.CONTAINERPOOL, containerId);
 
-    return container.fetch(request);
+    return container.fetch(proxyRequest);
   },
 };
 
@@ -49,4 +52,36 @@ function getRegionFromCf(cf: any): string {
   if (["jp", "kr", "cn", "sg"].includes(country)) return "asia";
   if (["de", "fr", "nl", "gb", "it", "es"].includes(country)) return "eu";
   return "eu"; // default fallback
+}
+
+function rewriteHostForDomainScopedLaravel(request: Request, requestUrl: URL, env: Env): Request {
+  const knownHosts = new Set([
+    "shop.inter-epcm.com",
+    "backend.inter-epcm.com",
+    "www.inter-epcm.com",
+  ]);
+
+  if (knownHosts.has(requestUrl.hostname)) {
+    return request;
+  }
+
+  const configuredUpstreamHost = (env as Env & { DEV_UPSTREAM_HOST?: string }).DEV_UPSTREAM_HOST;
+  const upstreamHost = configuredUpstreamHost || "shop.inter-epcm.com";
+
+  const rewrittenUrl = new URL(request.url);
+  rewrittenUrl.hostname = upstreamHost;
+  rewrittenUrl.port = "";
+
+  const rewrittenHeaders = new Headers(request.headers);
+  rewrittenHeaders.set("host", upstreamHost);
+  rewrittenHeaders.set("x-forwarded-host", requestUrl.host);
+  rewrittenHeaders.set("x-original-host", requestUrl.host);
+
+  return new Request(rewrittenUrl.toString(), {
+    method: request.method,
+    headers: rewrittenHeaders,
+    body: request.body,
+    redirect: request.redirect,
+    cf: request.cf,
+  });
 }

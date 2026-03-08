@@ -22,8 +22,74 @@ if defined SHOPPORTAL_SOURCE_ENV_FILE (
 set "TARGET_DIR=%PROJECT_ROOT%\container_src"
 
 if "%~1"=="" goto :usage
-if not "%~2"=="" goto :usage
+if not "%~3"=="" goto :usage
 set "BRANCH=%~1"
+
+if "%~2"=="" (
+  set "DEPLOY_TARGET=%DEPLOY_TARGET%"
+  if not defined DEPLOY_TARGET set "DEPLOY_TARGET=prod"
+) else (
+  set "DEPLOY_TARGET=%~2"
+)
+
+if /i "%DEPLOY_TARGET%"=="prod" (
+) else if /i "%DEPLOY_TARGET%"=="dev" (
+) else (
+  echo Error: invalid deploy target '%DEPLOY_TARGET%'. Use 'prod' or 'dev'.
+  goto :usage
+)
+
+if defined WORKER_NAME (
+  set "TARGET_WORKER_NAME=%WORKER_NAME%"
+) else (
+  if /i "%DEPLOY_TARGET%"=="dev" (
+    if defined DEV_WORKER_NAME (
+      set "TARGET_WORKER_NAME=%DEV_WORKER_NAME%"
+    ) else (
+      set "TARGET_WORKER_NAME=cf-shopportal-dev"
+    )
+  ) else (
+    if defined PROD_WORKER_NAME (
+      set "TARGET_WORKER_NAME=%PROD_WORKER_NAME%"
+    ) else (
+      set "TARGET_WORKER_NAME=cf-shopportal"
+    )
+  )
+)
+
+if /i "%DEPLOY_TARGET%"=="dev" (
+  if defined DEV_WORKER_ROUTE (
+    set "TARGET_WORKER_ROUTE=%DEV_WORKER_ROUTE%"
+  ) else (
+    set "TARGET_WORKER_ROUTE="
+  )
+) else (
+  if defined PROD_WORKER_ROUTE (
+    set "TARGET_WORKER_ROUTE=%PROD_WORKER_ROUTE%"
+  ) else if defined WORKER_ROUTE (
+    set "TARGET_WORKER_ROUTE=%WORKER_ROUTE%"
+  ) else (
+    set "TARGET_WORKER_ROUTE="
+  )
+)
+
+if defined WRANGLER_ENV (
+  set "TARGET_WRANGLER_ENV=%WRANGLER_ENV%"
+) else (
+  if /i "%DEPLOY_TARGET%"=="dev" (
+    if defined DEV_WRANGLER_ENV (
+      set "TARGET_WRANGLER_ENV=%DEV_WRANGLER_ENV%"
+    ) else (
+      set "TARGET_WRANGLER_ENV=dev"
+    )
+  ) else (
+    if defined PROD_WRANGLER_ENV (
+      set "TARGET_WRANGLER_ENV=%PROD_WRANGLER_ENV%"
+    ) else (
+      set "TARGET_WRANGLER_ENV="
+    )
+  )
+)
 
 call :require_cmd git || exit /b 1
 call :require_cmd npm || exit /b 1
@@ -50,6 +116,10 @@ if exist "%SOURCE_ENV_FILE%" (
 
 echo Using local source repo: %SOURCE_REPO_DIR%
 echo Using branch: %BRANCH%
+echo Deploy target: %DEPLOY_TARGET%
+echo Worker name: %TARGET_WORKER_NAME%
+if defined TARGET_WRANGLER_ENV echo Wrangler environment: %TARGET_WRANGLER_ENV%
+if /i "%DEPLOY_TARGET%"=="dev" if not defined TARGET_WORKER_ROUTE if defined WORKER_ROUTE echo Note: global WORKER_ROUTE is ignored for dev target. Set DEV_WORKER_ROUTE to attach a dev domain.
 
 if not defined XDG_CONFIG_HOME set "XDG_CONFIG_HOME=%PROJECT_ROOT%\.config"
 if not exist "%XDG_CONFIG_HOME%" mkdir "%XDG_CONFIG_HOME%" >nul 2>&1
@@ -124,16 +194,24 @@ if defined CLOUDFLARE_API_TOKEN (
 )
 
 echo Deploying to Cloudflare...
-npm run deploy
+if defined TARGET_WRANGLER_ENV (
+  npx wrangler deploy --name "%TARGET_WORKER_NAME%" --env "%TARGET_WRANGLER_ENV%"
+) else (
+  npx wrangler deploy --name "%TARGET_WORKER_NAME%"
+)
 set "DEPLOY_EXIT=%ERRORLEVEL%"
 if not "%DEPLOY_EXIT%"=="0" (
   popd
   exit /b %DEPLOY_EXIT%
 )
 
-if defined WORKER_ROUTE (
-  echo Updating Worker triggers with route: %WORKER_ROUTE%
-  npx wrangler triggers deploy --route "%WORKER_ROUTE%"
+if defined TARGET_WORKER_ROUTE (
+  echo Updating Worker triggers with route: %TARGET_WORKER_ROUTE%
+  if defined TARGET_WRANGLER_ENV (
+    npx wrangler triggers deploy --name "%TARGET_WORKER_NAME%" --route "%TARGET_WORKER_ROUTE%" --env "%TARGET_WRANGLER_ENV%"
+  ) else (
+    npx wrangler triggers deploy --name "%TARGET_WORKER_NAME%" --route "%TARGET_WORKER_ROUTE%"
+  )
   set "TRIGGER_EXIT=%ERRORLEVEL%"
   if not "%TRIGGER_EXIT%"=="0" (
     popd
@@ -146,16 +224,25 @@ echo Deployment complete.
 exit /b 0
 
 :usage
-echo Usage: %~nx0 ^<branch-name^>
+echo Usage: %~nx0 ^<branch-name^> [prod^|dev]
 echo.
 echo Deploys Cloudflare Worker + Container using local repo branch content.
 echo.
 echo Optional env vars ^(can be set in .env^):
+echo   DEPLOY_TARGET          Deployment target when 2nd arg is omitted ^(prod^|dev, default: prod^).
 echo   SHOPPORTAL_SOURCE_DIR   Override local source repo path.
 echo   SHOPPORTAL_SOURCE_ENV_FILE  Override source .env path.
 echo   XDG_CONFIG_HOME         Override Wrangler config/log path.
 echo   CLOUDFLARE_API_TOKEN    API token for non-interactive deploys.
-echo   WORKER_ROUTE            Optional route pattern to attach ^(example.com/*^).
+echo   WORKER_NAME             Explicit Worker name override.
+echo   PROD_WORKER_NAME        Prod Worker name ^(default: cf-shopportal^).
+echo   DEV_WORKER_NAME         Dev Worker name ^(default: cf-shopportal-dev^).
+echo   WORKER_ROUTE            Route override applied for any target ^(example.com/*^).
+echo   PROD_WORKER_ROUTE       Prod-only route if WORKER_ROUTE is not set.
+echo   DEV_WORKER_ROUTE        Dev-only route if WORKER_ROUTE is not set.
+echo   WRANGLER_ENV            Wrangler env override.
+echo   PROD_WRANGLER_ENV       Prod Wrangler env if WRANGLER_ENV is not set.
+echo   DEV_WRANGLER_ENV        Dev Wrangler env if WRANGLER_ENV is not set ^(default: dev^).
 exit /b 1
 
 :require_cmd

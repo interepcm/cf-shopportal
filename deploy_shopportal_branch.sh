@@ -20,17 +20,26 @@ TARGET_DIR="$PROJECT_ROOT/container_src"
 
 usage() {
   cat <<EOF
-Usage: $(basename "$0") <branch-name>
+Usage: $(basename "$0") <branch-name> [prod|dev]
 
 Deploys Cloudflare Worker + Container using branch content from local repo:
   $SOURCE_REPO_DIR
 
 Optional env var:
+  DEPLOY_TARGET          Deployment target when 2nd arg is omitted (prod|dev, default: prod).
   SHOPPORTAL_SOURCE_DIR   Override the local source repository path.
   SHOPPORTAL_SOURCE_ENV_FILE  Override the source .env file path.
   XDG_CONFIG_HOME         Override config directory for Wrangler cache/logs.
   CLOUDFLARE_API_TOKEN    API token for non-interactive deploy.
-  WORKER_ROUTE            Optional route pattern to attach (example.com/*).
+  WORKER_NAME             Explicit Worker name override.
+  PROD_WORKER_NAME        Prod Worker name (default: cf-shopportal).
+  DEV_WORKER_NAME         Dev Worker name (default: cf-shopportal-dev).
+  WORKER_ROUTE            Route override applied for any target (example.com/*).
+  PROD_WORKER_ROUTE       Prod-only route if WORKER_ROUTE is not set.
+  DEV_WORKER_ROUTE        Dev-only route if WORKER_ROUTE is not set.
+  WRANGLER_ENV            Wrangler env override.
+  PROD_WRANGLER_ENV       Prod Wrangler env if WRANGLER_ENV is not set.
+  DEV_WRANGLER_ENV        Dev Wrangler env if WRANGLER_ENV is not set (default: dev).
 
 The script auto-loads variables from:
   $ENV_FILE
@@ -45,12 +54,50 @@ require_cmd() {
   fi
 }
 
-if [[ $# -ne 1 ]]; then
+if [[ $# -lt 1 || $# -gt 2 ]]; then
   usage
   exit 1
 fi
 
 BRANCH="$1"
+DEPLOY_TARGET="${2:-${DEPLOY_TARGET:-prod}}"
+
+case "$DEPLOY_TARGET" in
+  prod|dev) ;;
+  *)
+    echo "Error: invalid deploy target '$DEPLOY_TARGET'. Use 'prod' or 'dev'." >&2
+    usage
+    exit 1
+    ;;
+esac
+
+DEFAULT_PROD_WORKER_NAME="${PROD_WORKER_NAME:-cf-shopportal}"
+DEFAULT_DEV_WORKER_NAME="${DEV_WORKER_NAME:-cf-shopportal-dev}"
+if [[ -n "${WORKER_NAME:-}" ]]; then
+  TARGET_WORKER_NAME="$WORKER_NAME"
+elif [[ "$DEPLOY_TARGET" == "dev" ]]; then
+  TARGET_WORKER_NAME="$DEFAULT_DEV_WORKER_NAME"
+else
+  TARGET_WORKER_NAME="$DEFAULT_PROD_WORKER_NAME"
+fi
+
+if [[ "$DEPLOY_TARGET" == "dev" ]]; then
+  TARGET_WORKER_ROUTE="${DEV_WORKER_ROUTE:-}"
+elif [[ -n "${PROD_WORKER_ROUTE:-}" ]]; then
+  TARGET_WORKER_ROUTE="$PROD_WORKER_ROUTE"
+elif [[ -n "${WORKER_ROUTE:-}" ]]; then
+  TARGET_WORKER_ROUTE="$WORKER_ROUTE"
+else
+  TARGET_WORKER_ROUTE=""
+fi
+
+if [[ -n "${WRANGLER_ENV:-}" ]]; then
+  TARGET_WRANGLER_ENV="$WRANGLER_ENV"
+elif [[ "$DEPLOY_TARGET" == "dev" ]]; then
+  TARGET_WRANGLER_ENV="${DEV_WRANGLER_ENV:-dev}"
+else
+  TARGET_WRANGLER_ENV="${PROD_WRANGLER_ENV:-}"
+fi
 
 require_cmd git
 require_cmd npm
@@ -78,6 +125,14 @@ fi
 
 echo "Using local source repo: $SOURCE_REPO_DIR"
 echo "Using branch: $BRANCH"
+echo "Deploy target: $DEPLOY_TARGET"
+echo "Worker name: $TARGET_WORKER_NAME"
+if [[ -n "$TARGET_WRANGLER_ENV" ]]; then
+  echo "Wrangler environment: $TARGET_WRANGLER_ENV"
+fi
+if [[ "$DEPLOY_TARGET" == "dev" && -z "$TARGET_WORKER_ROUTE" && -n "${WORKER_ROUTE:-}" ]]; then
+  echo "Note: global WORKER_ROUTE is ignored for dev target. Set DEV_WORKER_ROUTE to attach a dev domain."
+fi
 
 export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$PROJECT_ROOT/.config}"
 mkdir -p "$XDG_CONFIG_HOME"
@@ -140,11 +195,19 @@ elif ! npx wrangler whoami >/dev/null 2>&1; then
 fi
 
 echo "Deploying to Cloudflare..."
-npm run deploy
+deploy_cmd=(npx wrangler deploy --name "$TARGET_WORKER_NAME")
+if [[ -n "$TARGET_WRANGLER_ENV" ]]; then
+  deploy_cmd+=(--env "$TARGET_WRANGLER_ENV")
+fi
+"${deploy_cmd[@]}"
 
-if [[ -n "${WORKER_ROUTE:-}" ]]; then
-  echo "Updating Worker triggers with route: $WORKER_ROUTE"
-  npx wrangler triggers deploy --route "$WORKER_ROUTE"
+if [[ -n "$TARGET_WORKER_ROUTE" ]]; then
+  echo "Updating Worker triggers with route: $TARGET_WORKER_ROUTE"
+  trigger_cmd=(npx wrangler triggers deploy --name "$TARGET_WORKER_NAME" --route "$TARGET_WORKER_ROUTE")
+  if [[ -n "$TARGET_WRANGLER_ENV" ]]; then
+    trigger_cmd+=(--env "$TARGET_WRANGLER_ENV")
+  fi
+  "${trigger_cmd[@]}"
 fi
 
 echo "Deployment complete."
