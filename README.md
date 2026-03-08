@@ -49,6 +49,36 @@ editing your Container by editing the content of `container_src`.
 | :--------------- | :------------------------------------ |
 | `npm run deploy` | Deploy your application to Cloudflare |
 
+## Branch Deploys (Prod and Dev)
+
+Use the helper script to deploy branch code from your local source repo into this Worker project:
+
+```bash
+./deploy_shopportal_branch.sh <branch-name> prod
+```
+
+To keep dev code isolated from prod, deploy to the `dev` target (separate Worker name by default):
+
+```bash
+DEV_WORKER_ROUTE=dev.inter-epcm.com/* ./deploy_shopportal_branch.sh <branch-name> dev
+```
+
+The `dev` target uses Wrangler environment `dev` by default and deploys containers as `pool-1-dev` (separate from prod `pool-1`).
+
+Default Worker names:
+- `prod` target: `cf-shopportal`
+- `dev` target: `cf-shopportal-dev`
+
+Override with env vars when needed:
+- `WORKER_NAME`, `PROD_WORKER_NAME`, `DEV_WORKER_NAME`
+- `WORKER_ROUTE`, `PROD_WORKER_ROUTE`, `DEV_WORKER_ROUTE`
+- `WRANGLER_ENV`, `PROD_WRANGLER_ENV`, `DEV_WRANGLER_ENV`
+- `DEV_UPSTREAM_HOST` (optional: host used for requests coming from non-production domains like `*.workers.dev`; default: `shop.inter-epcm.com`)
+
+Route precedence is target-specific first:
+- `dev` target: `DEV_WORKER_ROUTE` only (`WORKER_ROUTE` is ignored)
+- `prod` target: `PROD_WORKER_ROUTE` -> `WORKER_ROUTE`
+
 ## Learn More
 
 To learn more about Containers, take a look at the following resources:
